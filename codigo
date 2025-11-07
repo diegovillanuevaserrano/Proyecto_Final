@@ -1,0 +1,232 @@
+import numpy as np
+import pandas as pd
+import yfinance as yf
+from sklearn.ensemble import RandomForestClassifier
+from sklearn.model_selection import train_test_split
+import matplotlib.pyplot as plt
+import plotly.graph_objects as go
+import random
+import warnings
+warnings.filterwarnings("ignore")
+
+# Descarga de datos
+acciones = ["AAPL", "AMZN", "MSFT", "NVDA"]
+datos = {}
+for acc in acciones:
+    df = yf.download(acc, start="2005-01-01", end="2025-01-01", interval="1mo")
+    df.dropna(inplace=True)
+    datos[acc] = df
+print("Datos descargados correctamente.\n")
+
+def agregar_caracteristicas(df):
+    df["retorno"] = df["Close"].pct_change() #cambio porcentual del precio
+    df["media3"] = df["Close"].rolling(3).mean() #medias móviles de 3 y 6 meses.
+    df["media6"] = df["Close"].rolling(6).mean()
+    df["vol3"] = df["retorno"].rolling(3).std()  #volatilidad (desviación estándar) en 3 y 6 meses.
+    df["vol6"] = df["retorno"].rolling(6).std()
+    df["rsi"] = 100 - (100 / (1 + (df["retorno"].clip(lower=0).rolling(3).mean() / #indicador de fuerza relativa (mide sobrecompra/sobreventa).
+                                  df["retorno"].clip(upper=0).abs().rolling(3).mean())))
+    df.dropna(inplace=True)
+    return df
+
+features = {a: agregar_caracteristicas(datos[a].copy()) for a in acciones}
+
+# Entrenar el Modelo (ML)
+modelos = {}
+cols = ["media3","media6","rsi","retorno","vol3","vol6"]
+for a in acciones: #Se define un target binario:1 si el precio sube el mes siguiente, 0 si baja.
+    df = features[a].copy()
+    df["target"] = (df["retorno"].shift(-1) > 0).astype(int)
+    df.dropna(inplace=True)
+    X = df[cols]; y = df["target"]
+    X_train, X_test, y_train, y_test = train_test_split(X, y, test_size=0.2, shuffle=False)
+    model = RandomForestClassifier(n_estimators=200, random_state=42) #El modelo aprende a predecir la probabilidad de que el precio suba el próximo mes.
+    model.fit(X_train, y_train)
+    modelos[a] = model
+print("Modelos listos.\n")
+
+
+def noticia(accion, cambio):
+    positivas = [
+        f"{accion} reportó ganancias trimestrales por encima de lo esperado, impulsando el optimismo entre los inversionistas.",
+        f"Las acciones de {accion} suben tras conocerse nuevos acuerdos estratégicos y buenos resultados financieros.",
+        f"{accion} mantiene su tendencia alcista gracias al crecimiento sostenido en sus principales líneas de negocio.",
+        f"{accion} cerró el mes con un aumento significativo luego de recibir una mejora en su calificación por parte de analistas."
+    ]
+    negativas = [
+        f"{accion} cae tras presentar resultados por debajo de las expectativas del mercado.",
+        f"Las acciones de {accion} retroceden luego de que la compañía anunciara recortes de personal y menores ingresos proyectados.",
+        f"El mercado castiga a {accion} ante rumores de desaceleración en sus ventas internacionales.",
+        f"{accion} enfrenta presión bajista luego de una revisión a la baja por parte de un banco de inversión."
+    ]
+    neutras = [
+        f"{accion} cerró el mes con movimientos leves mientras los inversionistas esperan próximos reportes financieros.",
+        f"Las acciones de {accion} se mantienen estables en un mercado sin grandes novedades.",
+        f"{accion} registra poca variación a la espera de nuevos anuncios corporativos o económicos.",
+        f"{accion} mostró un comportamiento mixto en medio de la cautela de los inversionistas."
+    ]
+    if cambio > 0.01:
+        return random.choice(positivas)
+    elif cambio < -0.01:
+        return random.choice(negativas)
+    else:
+        return random.choice(neutras)
+
+# Gráficos
+class Visualizador:
+    def __init__(self, histHumano, histIA, capitalInicial=500):
+        self.histHumano = histHumano
+        self.histIA = histIA
+        self.capitalInicial = capitalInicial
+
+    def grafico_capital(self): #gráfico del capital del jugador y la IA durante los 3 meses
+        fig = go.Figure()
+        fig.add_trace(go.Scatter(y=self.histHumano, mode="lines+markers", name="Jugador", line=dict(width=3)))
+        fig.add_trace(go.Scatter(y=self.histIA, mode="lines+markers", name="IA", line=dict(width=3, dash="dot")))
+        fig.add_trace(go.Scatter(y=[self.capitalInicial]*len(self.histHumano),
+                                 mode="lines", name="Capital inicial",
+                                 line=dict(width=1, dash="dash", color="gray")))
+        fig.update_layout(title="Evolución del capital (3 meses)",
+                          xaxis_title="Mes del juego", yaxis_title="Capital total (USD)",
+                          template="plotly_dark", height=400)
+        fig.show()
+
+    def grafico_tendencias(self): #gráfico histórico de los precios desde 2005.
+        plt.figure(figsize=(10, 6))
+        for acc, df in datos.items():
+            if not df.empty:
+                col = "Adj Close" if "Adj Close" in df.columns else "Close"
+                plt.plot(df.index, df[col], label=acc)
+        plt.title("Evolución histórica de precios (2005–2025)")
+        plt.xlabel("Año")
+        plt.ylabel("Precio (USD)")
+        plt.legend(title="Acciones")
+        plt.grid(True, linestyle='--', alpha=0.6)
+        plt.tight_layout()
+        plt.show()
+
+    def resumen(self, finalHum, finalIA): #resumen final con quién ganó y un puntaje relativo.
+        print("\nRESULTADOS FINALES")
+        print(f"Capital del jugador: ${finalHum:,.2f}")
+        print(f"Capital de la IA:    ${finalIA:,.2f}")
+        diff = finalHum - finalIA
+        if diff > 0:
+            print("El jugador ganó este trimestre.")
+        elif diff < 0:
+            print("La IA tuvo mejor desempeño.")
+        else:
+            print("Empate técnico.")
+        self.grafico_capital()
+        self.grafico_tendencias()
+
+# Juego
+dfs = {}
+for a in acciones:
+    precios = datos[a].copy().reset_index(drop=False)
+    feats = agregar_caracteristicas(datos[a].copy())
+    dfs[a] = {"precios": precios, "caract": feats}
+
+capitalHumano = 500.0 #Ambos (jugador y IA) comienzan con $500.
+capitalIA = 500.0
+holdHumano = {a: 0 for a in acciones}
+holdIA = {a: 0 for a in acciones}
+
+MES_INICIAL = 180  # Mes en el que se quiere jugar
+MESES_JUEGO = 3
+
+min_len = min(len(dfs[a]["precios"]) for a in acciones)
+if MES_INICIAL + MESES_JUEGO >= min_len:
+    mes = min_len - (MESES_JUEGO + 1)
+else:
+    mes = MES_INICIAL
+
+def valor_portafolio(ind, cartera): #Calcula el valor total de las acciones que posee alguien en un momento.
+    total = 0
+    for a in acciones:
+        precio = dfs[a]["precios"]["Close"].iloc[ind]
+        total += cartera[a] * float(precio)
+    return total
+
+def predecirPrecio(accion, i): #Devuelve la probabilidad predicha por el modelo de que el precio suba el próximo mes.
+    df = dfs[accion]["caract"]
+    i = min(i, len(df) - 1)
+    fila = df.iloc[i]
+    X_pred = np.array([[float(fila[c]) for c in cols]], dtype=float)
+    X_pred = np.nan_to_num(X_pred)
+    return modelos[accion].predict_proba(X_pred)[0]
+
+# Juego principal
+histHumano, histIA = [], []
+print("\nTRADER vs IA — Simulación de 3 meses")
+print("Usa 'c' para comprar, 'v' para vender o Enter para mantener.\n")
+
+for i in range(MESES_JUEGO):
+    fecha = dfs[acciones[0]]["precios"]["Date"].iloc[mes].strftime("%b %Y")
+    print(f"\nMes {i+1} → {fecha}")
+    print("-" * 70)
+    for acc in acciones:
+        dfp = dfs[acc]["precios"]
+        precioHoy = float(dfp["Close"].iloc[mes])
+        precioAyer = float(dfp["Close"].iloc[mes-1]) if mes > 0 else precioHoy
+        cambio = (precioHoy - precioAyer) / precioAyer if precioAyer != 0 else 0
+        print(noticia(acc, cambio))
+        print(f"{acc} | Precio: ${precioHoy:.2f} | Tenencia actual: {holdHumano[acc]} acciones")
+
+
+        while True:
+            decision = input(f"Decisión ({acc}) [c/v/m]: ").strip().lower()
+            if decision == "":
+                decision = "m"
+                break
+            elif decision in ["c", "v", "m"]:
+                break
+            else:
+                print("Opción no válida. Escribe 'c' (comprar), 'v' (vender) o 'm' (mantener).")
+
+
+        if decision == "c":
+            if capitalHumano >= precioHoy:
+                holdHumano[acc] += 1
+                capitalHumano -= precioHoy
+                print(f"Compraste 1 acción de {acc}. Nuevo saldo: ${capitalHumano:.2f}")
+            else:
+                print("No tienes suficiente capital para comprar esta acción.")
+        elif decision == "v":
+            if holdHumano[acc] > 0:
+                holdHumano[acc] -= 1
+                capitalHumano += precioHoy
+                print(f"Vendiste 1 acción de {acc}. Nuevo saldo: ${capitalHumano:.2f}")
+            else:
+                print("No tienes acciones de esta empresa para vender.")
+        else:
+            print("Decidiste mantener tu posición actual.")
+
+        # Decisión de la IA
+        probs = predecirPrecio(acc, mes)
+        pSubir = probs[1]
+        if pSubir > 0.7 and capitalIA >= precioHoy:
+            monto = capitalIA * 0.4
+            n_acc = int(monto // precioHoy)
+            if n_acc > 0:
+                holdIA[acc] += n_acc
+                capitalIA -= n_acc * precioHoy
+                accionIA = f"comprar {n_acc}"
+        elif pSubir < 0.35 and holdIA[acc] > 0:
+            capitalIA += holdIA[acc] * precioHoy
+            accionIA = f"vender {holdIA[acc]}"
+            holdIA[acc] = 0
+        else:
+            accionIA = "mantener"
+        print(f"Probabilidad de subida: {pSubir*100:.1f}% → La IA decide {accionIA.upper()}")
+        print("-" * 70)
+
+    totalHum = valor_portafolio(mes, holdHumano)
+    totalIA = valor_portafolio(mes, holdIA)
+    histHumano.append(capitalHumano + totalHum)
+    histIA.append(capitalIA + totalIA)
+    mes += 1
+
+finalHum = capitalHumano + valor_portafolio(mes-1, holdHumano)
+finalIA = capitalIA + valor_portafolio(mes-1, holdIA)
+vis = Visualizador(histHumano, histIA)
+vis.resumen(finalHum, finalIA)
